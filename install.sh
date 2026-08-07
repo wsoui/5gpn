@@ -176,8 +176,8 @@ TEMP_OWNERSHIP_VALUE="5gpn-temp"
 # leaves the gateway with no resolver, no capture and no control API at all. The
 # staging probe checks the version token exactly rather than accepting a prefix.
 MIHOMO_REPO="moooyo/mihomo"
-MIHOMO_VERSION="v1.19.28-monolith.26"
-MIHOMO_SHA256="9cb82c8520cc45c171e6c770dc505382b14935febbb0f30a9f9e450a46313213"
+MIHOMO_VERSION="v1.19.28-monolith.28"
+MIHOMO_SHA256="b5aac8653424bbe7ab193a06172b68bd0faa9b085a1da1b966094f323a6902bc"
 # Every `mihomo -t` in this script must run with the same SAFE_PATHS the unit
 # grants, because the seed names paths outside its own home directory -- the
 # certificates it serves and the UI bundle it publishes. Without this the core
@@ -189,8 +189,8 @@ MIHOMO_SHA256="9cb82c8520cc45c171e6c770dc505382b14935febbb0f30a9f9e450a46313213"
 # a drift here fails at install time on a config the running service accepts.
 MIHOMO_SAFE_PATHS="/etc/5gpn/cert/console:/etc/5gpn/cert/dot:/etc/5gpn/intercept/tls:/opt/5gpn/ui"
 ZASH_REPO="moooyo/zashboard"
-ZASH_VERSION="v3.16.1-monolith.27"        # our fork's dist.zip, built from feat/5gpn-console
-ZASH_SHA256="f32cd39c758d1d64f49ac4fa163a78cfcb14dc8cac0a185bdf3581e46011afd3"
+ZASH_VERSION="v3.16.1-monolith.28"        # our fork's dist.zip, built from feat/5gpn-console
+ZASH_SHA256="09508a8a2f7079071320dae19f1359ccd64c8391f105f55015a730ea99a88240"
 DNS_CHINA_DEFAULT="223.5.5.5"
 DNS_TRUST_DEFAULT="22.22.22.22"
 DNS_CHINA_ECS_DEFAULT="112.96.32.0/24"
@@ -4251,7 +4251,7 @@ render_mihomo_config() {
             err "Existing operator-owned mihomo config is invalid; it was NOT overwritten: $config"
             return 1
         fi
-        chown "root:$FIVEGPN_SERVICE_GROUP" "$config" 2>/dev/null || true
+        chown "$FIVEGPN_SERVICE_USER:$FIVEGPN_SERVICE_GROUP" "$config" 2>/dev/null || true
         chmod 0640 "$config" 2>/dev/null || true
         secret="$(mihomo_config_secret "$config")" \
             || { err "Existing mihomo controller secret could not be parsed safely."; return 1; }
@@ -6474,7 +6474,7 @@ prepare_runtime_permissions() {
         -exec chmod 0640 {} + || return 1
     for path in config.yaml; do
         [[ -f "$MIHOMO_DIR/$path" ]] || continue
-        chown "root:$FIVEGPN_SERVICE_GROUP" "$MIHOMO_DIR/$path" || return 1
+        chown "$FIVEGPN_SERVICE_USER:$FIVEGPN_SERVICE_GROUP" "$MIHOMO_DIR/$path" || return 1
         chmod 0640 "$MIHOMO_DIR/$path" || return 1
     done
     if [[ -f "$node_backup" ]]; then
