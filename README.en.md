@@ -133,7 +133,7 @@ current public certificate roles: `dot` and `console`.
 
 The Cloudflare token is written only to `/etc/5gpn/acme/cloudflare.ini`, which is root-only; it never enters `dns.env`, the caller environment, or logs. Optional interception uses a completely separate private root CA and never replaces the public DoT or Console certificate.
 
-Docker is fixed to Cloudflare DNS-01. The `cloudflare_api_token` Compose secret
+Docker is fixed to Cloudflare DNS-01. The `cloudflare_api_token` Compose secret; native installation also accepts a scoped API Token or the legacy Global API Key + account email
 becomes a mode-`0600` Certbot credential only in the `/run` tmpfs; one `<base>`
 lineage requests `<base>` and `*.<base>` and publishes the `dot` and `console`
 roles. Docker rejects `http-01`, `debug`, and an unknown `CERT_MODE`.

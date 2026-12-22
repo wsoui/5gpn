@@ -130,7 +130,7 @@ current public certificate roles: `dot` and `console`.
 
 Cloudflare token 只写入 root-only 的 `/etc/5gpn/acme/cloudflare.ini`，不会进入 `dns.env`、调用者环境或日志。可选 interception 使用完全独立的私有根 CA，不会替换 DoT 或 Console 公网证书。
 
-Docker 版固定使用 Cloudflare DNS-01：`cloudflare_api_token` Compose secret
+Docker 版固定使用 Cloudflare DNS-01：`cloudflare_api_token` Compose secret；原生安装支持 API Token 或 Global API Key + 邮箱
 只会在 tmpfs `/run` 中转换为 mode `0600` 的 Certbot 凭据；它申请同一个
 `<base>` lineage 的 `<base>` 与 `*.<base>`，再发布 `dot` 与 `console`。
 Docker 明确拒绝 `http-01`、`debug` 和未知 `CERT_MODE`。

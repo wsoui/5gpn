@@ -7795,108 +7795,142 @@ cf_credential_publication_slot_is_safe() {
 }
 
 # has_valid_cf_credential returns 0 (true) when ${ACME_DIR}/cloudflare.ini
-# exists and contains a non-empty dns_cloudflare_api_token value.
-# Used by ensure_cf_token to decide whether to prompt or reuse.
+# contains either the scoped API token format or Certbot's legacy Global API Key
+# format (email + key).  Both formats are consumed directly by certbot-dns-
+# cloudflare; a Global API Key is never relabelled as an API token.
 has_valid_cf_credential() {
     local f="${ACME_DIR}/cloudflare.ini"
     acme_dir_safe && cf_credential_file_safe && [[ -s "$f" ]] || return 1
-    grep -qE '^dns_cloudflare_api_token[[:space:]]*=[[:space:]]*[^[:space:]]' "$f"
+    ! grep -q $'\r' "$f" || return 1
+    if grep -qE '^dns_cloudflare_api_token[[:space:]]*=' "$f"; then
+        awk '
+            /^dns_cloudflare_api_token[[:space:]]*=/ {
+                sub(/^[^=]*=[[:space:]]*/, ""); ok = (length($0) > 0)
+            }
+            END { exit(ok ? 0 : 1) }
+        ' "$f"
+        return $?
+    fi
+    awk '
+        /^dns_cloudflare_email[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, ""); email = (length($0) > 0)
+        }
+        /^dns_cloudflare_api_key[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, ""); key = (length($0) > 0)
+        }
+        END { exit(email && key ? 0 : 1) }
+    ' "$f"
 }
 
-# write_cf_credential validates tok and writes it atomically to
-# ${ACME_DIR}/cloudflare.ini. Shared by ensure_cf_token and set_cf_token so
-# that CR/LF rejection, directory setup, atomic write, and temp-file cleanup
-# live in exactly one place.
-#   - Rejects CR and LF (no multi-line token injection).
-#   - Creates ACME_DIR at 0700.
-#   - Stages to a same-directory temp file (same-fs → atomic rename).
-#   - Removes the temp file explicitly on any publication failure.
+# write_cf_credential writes either a token or the Certbot Global API Key pair
+# atomically. Arguments are: token <value>, or global <email> <key>.
 write_cf_credential() {
-    local tok="$1"
-    if [[ "$tok" =~ $'\r' || "$tok" =~ $'\n' ]]; then
-        err "Cloudflare API token must not contain CR or LF (check for a trailing newline)."; return 1
+    local mode="${1:-}" value="${2:-}" extra="${3:-}" tmp
+    [[ "$mode" == token || "$mode" == global ]] \
+        || { err "Unknown Cloudflare credential mode."; return 1; }
+    [[ -n "$value" ]] || { err "Cloudflare credential is empty."; return 1; }
+    if [[ "$value" =~ $'\r' || "$value" =~ $'\n' || "$extra" =~ $'\r' || "$extra" =~ $'\n' ]]; then
+        err "Cloudflare credentials must not contain CR or LF."; return 1
+    fi
+    if [[ "$mode" == global && -z "$extra" ]]; then
+        err "Cloudflare Global API Key mode requires an email and key."; return 1
     fi
     ensure_acme_dir || return 1
     if [[ -e "${ACME_DIR}/cloudflare.ini" || -L "${ACME_DIR}/cloudflare.ini" ]]; then
         cf_credential_file_safe \
             || { err "Refusing unsafe existing Cloudflare credential path: ${ACME_DIR}/cloudflare.ini"; return 1; }
     fi
-    local tmp; tmp="$(mktemp "${ACME_DIR}/.cloudflare.ini.XXXXXX")" || { err "Cannot create temp file in ${ACME_DIR}."; return 1; }
-    printf 'dns_cloudflare_api_token = %s\n' "$tok" > "$tmp" || { rm -f -- "$tmp"; return 1; }
-    chmod 0600 "$tmp"                                         || { rm -f -- "$tmp"; return 1; }
-    mv -f -- "$tmp" "${ACME_DIR}/cloudflare.ini"              || { rm -f -- "$tmp"; return 1; }
+    tmp="$(mktemp "${ACME_DIR}/.cloudflare.ini.XXXXXX")" || { err "Cannot create temp file in ${ACME_DIR}."; return 1; }
+    if [[ "$mode" == token ]]; then
+        printf 'dns_cloudflare_api_token = %s\n' "$value" > "$tmp"
+    else
+        printf 'dns_cloudflare_email = %s\ndns_cloudflare_api_key = %s\n' "$value" "$extra" > "$tmp"
+    fi
+    chmod 0600 "$tmp" || { rm -f -- "$tmp"; return 1; }
+    mv -f -- "$tmp" "${ACME_DIR}/cloudflare.ini" || { rm -f -- "$tmp"; return 1; }
 }
 
-# Collect a missing credential into the caller's dynamically scoped
-# PENDING_CF_TOKEN. This function is deliberately read-only: the confirmed
-# secret is not persisted until the owning transaction reaches its own locked
-# publication boundary.
-collect_pending_cf_token() {
+cf_credential_mode() {
+    local f="${ACME_DIR}/cloudflare.ini"
+    has_valid_cf_credential || return 1
+    if grep -qE '^dns_cloudflare_api_token[[:space:]]*=' "$f"; then
+        printf '%s\n' token
+    else
+        printf '%s\n' global
+    fi
+}
+
+cf_reset_pending() {
     PENDING_CF_TOKEN=""
+    PENDING_CF_MODE=""
+    PENDING_CF_EMAIL=""
+    PENDING_CF_KEY=""
+}
+
+collect_pending_cf_token() {
+    cf_reset_pending
     cf_credential_publication_slot_is_safe || return 1
     if has_valid_cf_credential; then
-        info "Reusing saved Cloudflare API token (${ACME_DIR}/cloudflare.ini)."
+        info "Reusing saved Cloudflare credentials (${ACME_DIR}/cloudflare.ini)."
         return 0
     fi
-    local tok=""
-    [[ -t 0 ]] \
-        && tok="$(ask_secret 'Cloudflare API token (Zone:DNS:Edit scope for your base zone):' || true)"
-    if [[ -z "$tok" || ! "$tok" =~ [^[:space:]] ]]; then
-        err "No Cloudflare API token. Run the attached-terminal TUI; shell environment tokens are not accepted."
-        return 1
-    fi
-    if [[ "$tok" =~ $'\r' || "$tok" =~ $'\n' ]]; then
-        err "Cloudflare API token must not contain CR or LF (check for a trailing newline)."
-        return 1
-    fi
-    PENDING_CF_TOKEN="$tok"
-    info "Cloudflare API token retained only in memory until the locked publication boundary."
+    local choice="" email="" key="" tok=""
+    choice="$(ask_choice 'Cloudflare credential type' \
+        'API Token (Zone:DNS:Edit)' 'Global API Key + email (legacy Certbot format)' || true)"
+    case "$choice" in
+        'API Token (Zone:DNS:Edit)')
+            [[ -t 0 ]] && tok="$(ask_secret 'Cloudflare API token:' || true)"
+            [[ -n "$tok" && "$tok" =~ [^[:space:]] ]] || { err "No Cloudflare API token."; return 1; }
+            [[ ! "$tok" =~ $'\r' && ! "$tok" =~ $'\n' ]] \
+                || { err "Cloudflare API token must not contain CR or LF."; return 1; }
+            PENDING_CF_MODE=token PENDING_CF_TOKEN="$tok"
+            info "Cloudflare API token retained only in memory until the locked publication boundary."
+            ;;
+        'Global API Key + email (legacy Certbot format)')
+            [[ -t 0 ]] && email="$(ask_text 'Cloudflare account email:')"
+            [[ -t 0 ]] && key="$(ask_secret 'Cloudflare Global API Key:' || true)"
+            [[ -n "$email" && -n "$key" ]] || { err "Global API Key mode requires both email and key."; return 1; }
+            [[ ! "$email" =~ $'\r' && ! "$email" =~ $'\n' && ! "$key" =~ $'\r' && ! "$key" =~ $'\n' ]] \
+                || { err "Cloudflare credentials must not contain CR or LF."; return 1; }
+            PENDING_CF_MODE=global PENDING_CF_EMAIL="$email" PENDING_CF_KEY="$key"
+            info "Cloudflare Global API Key credentials retained only in memory until the locked publication boundary."
+            ;;
+        *) err "No Cloudflare credential type selected."; return 1 ;;
+    esac
 }
 
-# Publish a previously confirmed in-memory candidate. Transaction-specific
-# wrappers must establish and revalidate their locks and mutation boundary
-# before calling this helper.
 publish_pending_cf_token() {
     cf_credential_publication_slot_is_safe || return 1
-    if has_valid_cf_credential; then
-        PENDING_CF_TOKEN=""
-        return 0
-    fi
-    [[ -n "${PENDING_CF_TOKEN:-}" ]] \
-        || { err "The confirmed Cloudflare credential candidate is no longer available."; return 1; }
-    write_cf_credential "$PENDING_CF_TOKEN" || return 1
-    PENDING_CF_TOKEN=""
-    has_valid_cf_credential \
-        || { err "The locked Cloudflare credential publication could not be verified."; return 1; }
-    ok "Cloudflare API token saved after the locked publication recheck."
+    if has_valid_cf_credential; then cf_reset_pending; return 0; fi
+    case "${PENDING_CF_MODE:-}" in
+        token) write_cf_credential token "$PENDING_CF_TOKEN" || return 1 ;;
+        global) write_cf_credential global "$PENDING_CF_EMAIL" "$PENDING_CF_KEY" || return 1 ;;
+        *) err "The confirmed Cloudflare credential candidate is no longer available."; return 1 ;;
+    esac
+    cf_reset_pending
+    has_valid_cf_credential || { err "Cloudflare credential publication could not be verified."; return 1; }
+    ok "Cloudflare credentials saved after the locked publication recheck."
 }
 
-# ensure_cf_token guarantees a valid Cloudflare API token exists in
-# ${ACME_DIR}/cloudflare.ini before Certbot issuance or renewal automation is
-# enabled. A reusable owned lineage still requires the credential for renewal;
-# a read-only external lineage retains its owner's renewal mechanism.
-# Precedence:
-#   1. Valid saved credential (has_valid_cf_credential) — reuse, no prompt.
-#   2. Interactive ask_secret    — TTY only, guarded with || true under set -e.
-#   3. Explicit error            — non-interactive with no saved token.
-# CR and LF are rejected before writing (delegated to write_cf_credential).
-# The credentials dir is created as 0700; the file is written atomically and
-# chmod'd to 0600.
 ensure_cf_token() {
     ensure_acme_dir || return 1
-    # 1) Valid saved credential — reuse without prompting.
     if has_valid_cf_credential; then
-        info "Reusing saved Cloudflare API token (${ACME_DIR}/cloudflare.ini)."
+        info "Reusing saved Cloudflare credentials (${ACME_DIR}/cloudflare.ini)."
         return 0
     fi
-    local tok=""
-    [[ -t 0 ]] && tok="$(ask_secret 'Cloudflare API token (Zone:DNS:Edit scope for your base zone):' || true)"
-    if [[ -z "$tok" ]]; then
-        err "No Cloudflare API token. Run the attached-terminal TUI; shell environment tokens are not accepted."
-        return 1
-    fi
-    write_cf_credential "$tok" || return 1
-    ok "Cloudflare API token saved → ${ACME_DIR}/cloudflare.ini (0600, root-only)."
+    collect_pending_cf_token || return 1
+    publish_pending_cf_token
+}
+
+# set_cf_token prompts for either a scoped API token or Certbot's legacy Global
+# API Key + email pair. Both are stored root-only and used by issuance/renewal.
+set_cf_token() {
+    check_root
+    [[ -z "${1:-}" ]] || { err "Credential arguments are not accepted; enter them through the TUI."; return 1; }
+    [[ -t 0 ]] || { err "Cloudflare credential configuration requires the TUI."; return 1; }
+    collect_pending_cf_token || return 1
+    [[ -n "${PENDING_CF_MODE:-}" ]] || return 0
+    publish_pending_cf_token
 }
 
 # Decide whether a confirmed full-install candidate must obtain a Cloudflare
@@ -7924,22 +7958,6 @@ cloudflare_credential_required_for_install() {
         return 1
     fi
     return 0
-}
-
-# set_cf_token prompts for the Cloudflare API token used by
-# install_cert's cloudflare/DNS-01 issuance path, and writes it to
-# ${ACME_DIR}/cloudflare.ini (0600, root-only). This is the ONLY TUI/CLI op that
-# writes that file — previously it had to be placed there by hand. The saved
-# credential is required for both Cloudflare issuance and unattended renewal.
-set_cf_token() {
-    check_root
-    [[ -z "${1:-}" ]] || { err "Token arguments are not accepted; enter it through the TUI."; return 1; }
-    [[ -t 0 ]] || { err "Cloudflare token configuration requires the TUI."; return 1; }
-    local tok=""
-    tok="$(ask_secret 'Cloudflare API token (scope: Zone:DNS:Edit for your base zone)' || true)"
-    [ -z "$tok" ] && { warn "no token entered — unchanged."; return 0; }
-    write_cf_credential "$tok" || return 1
-    ok "Cloudflare token saved → ${ACME_DIR}/cloudflare.ini"
 }
 
 # ----------------------------------------------------------------------------
@@ -9194,9 +9212,9 @@ configure_install_tui() {
             echo "Cloudflare DNS-01 prerequisites"
             echo "  Required record: ${CONSOLE_DOMAIN} A -> ${PUBLIC_IP}"
             [[ "$GATEWAY_IP" != "$PUBLIC_IP" ]] && echo "  or client-routable gateway A -> ${GATEWAY_IP}"
-            echo "  The API token is used only for ACME TXT records."
+            echo "  The API token or Global API Key is used only for ACME TXT records."
             echo "  The installer does NOT create or modify this A record."
-            echo "  Token scope: Zone:DNS:Edit for ${BASE_DOMAIN}."
+            echo "  Token scope: Zone:DNS:Edit for ${BASE_DOMAIN}; Global API Key mode uses the account email + key."
             echo "The installer will wait for 1.1.1.1 to observe the console A record."
         } | card
         ask_yesno "我已添加上述 console A 记录；现在开始通过 1.1.1.1 验证?" \
@@ -9643,7 +9661,7 @@ configure_assert_certificate_selection() {
 }
 
 configure_collect_pending_cf_token() {
-    PENDING_CF_TOKEN=""
+    cf_reset_pending
     [[ "$CONFIGURE_CERT_CHANGED" == 1 && "$CERT_MODE" == cloudflare ]] \
         || return 0
     cloudflare_credential_required_for_install "$BASE_DOMAIN" || return 0
@@ -9660,7 +9678,7 @@ configure_commit_pending_cf_token() {
 }
 
 full_install_collect_pending_cf_token() {
-    PENDING_CF_TOKEN=""
+    cf_reset_pending
     FULL_INSTALL_CERTIFICATE_SELECTION_STATE="$(
         certificate_selection_state_fingerprint "$BASE_DOMAIN" "$CERT_MODE"
     )" || return 1
@@ -9687,7 +9705,7 @@ full_install_revalidate_pending_cf_token() {
     cloudflare_credential_required_for_install "$BASE_DOMAIN" || return 0
     cf_credential_publication_slot_is_safe || return 1
     has_valid_cf_credential && return 0
-    [[ -n "${PENDING_CF_TOKEN:-}" ]] \
+    [[ -n "${PENDING_CF_MODE:-}" ]] \
         || { err "The confirmed Cloudflare credential candidate is no longer available."; return 1; }
 }
 
@@ -11267,7 +11285,7 @@ configure_apply_certificate_transaction() (
                 UI_GENERATION_CANDIDATE_CREATED_FROM_CURRENT=0
             fi
         fi
-        PENDING_CF_TOKEN=""
+        cf_reset_pending
         restore_global_certbot_timer
         timer_rc=$?
         release_install_cert_lock
@@ -11985,7 +12003,7 @@ Usage: sudo bash install.sh [--beta] [command] — or, after install:  5gpn [com
   status              Show service state, interception state, domains, and IP
   restart             Restart the 5gpn service
   ios                 Regenerate the iOS profile + QR
-  set-cf-token        Enter/update the Cloudflare token through the TUI only
+  set-cf-token        Enter/update Cloudflare API Token or Global API Key + email through the TUI
   mihomo-reset        Explicitly back up + replace the operator mihomo config
                       with a freshly rendered, validated seed, then restart
   uninstall [--purge|--decommission]
@@ -12016,9 +12034,9 @@ Domains + certificates: ONE base domain and ONE scoped Let's Encrypt lineage.
                      Encrypt DNS-01 through the Cloudflare API (no :80, no public
                      A-record needed for certificate issuance). A 5gpn-owned lineage
                      auto-renews through the daily 5gpn-certbot-renew.timer. A protected
-                     Cloudflare API token is required for owned issuance/renewal;
+                     Cloudflare API token or Global API Key + account email is required for owned issuance/renewal;
                      missing credentials prompt in the TUI. A strictly validated external
-                     lineage remains externally renewed and is never force-modified. The token
+                     lineage remains externally renewed and is never force-modified. The selected credential
                      is stored in /etc/5gpn/acme/cloudflare.ini
                      (dir 0700, file 0600) and is NEVER written to dns.env or logs.
                      Use '5gpn set-cf-token' (or the menu) to update it at any time.
