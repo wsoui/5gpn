@@ -4,11 +4,11 @@
 # This helper owns both mihomo pre-start steps. Its privileged `wait` mode
 # returns immediately on a normal start, or acknowledges a root-owned configure
 # nonce and blocks the start half of one PID1 try-restart job. Its unprivileged
-# `validate-ui` mode delegates to the strict current-generation validator. Both
+# `validate-ui` mode validates UI and the independently checked config. Both
 # modes end cleanly when an operator stop terminates the start transaction.
 set -eu
 
-LOCK_ROOT=/run/5gpn
+LOCK_ROOT=/run/5gpn-private
 GATE_RECORD=${LOCK_ROOT}/configure-runtime-gate
 GATE_ACK=${LOCK_ROOT}/configure-runtime-gate.ack
 GATE_JOB=${LOCK_ROOT}/configure-runtime-gate.job
@@ -246,10 +246,53 @@ validate_current_ui() {
     [[ -f "$UI_VALIDATOR" && ! -L "$UI_VALIDATOR" \
        && "$(stat -Lc '%u:%g:%a:%h' -- "$UI_VALIDATOR" 2>/dev/null)" == 0:0:755:1 ]] \
         || die "the installed UI validator is missing or unsafe"
-    "$UI_VALIDATOR" validate-current
+    "$UI_VALIDATOR" validate-current || return 1
+    validate_current_config
+}
+
+validate_current_config() {
+    local expected_uid expected_gid
+    expected_uid="$(id -u fivegpn)" || die "fivegpn identity unavailable"
+    expected_gid="$(id -g fivegpn)" || die "fivegpn group unavailable"
+    [[ "$EUID" != 0 && "$EUID" == "$expected_uid" \
+       && "$(id -G)" == "$expected_gid" ]] || die "config prestart requires exact fivegpn identity"
+    # Already non-root. The checker receives immutable bytes, never a chosen
+    # executable; no root constructors or runtime state writes in this path.
+    local config=/etc/5gpn/mihomo/config.yaml core=/opt/5gpn/bin/5gpn-mihomo
+    local revision build receipt
+    revision="$(sha256sum -- "$config" | awk '{print $1}')" || return 1
+    build="$(sha256sum -- "$core" | awk '{print $1}')" || return 1
+    receipt="$(/usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent \
+        /opt/5gpn/bin/5gpn-config-check validate \
+        --revision "$revision" --core-sha256 "$build" < "$config")" \
+        || die "independent configguard contract unavailable/rejected; no root parser fallback"
+    printf '%s' "$receipt" | jq -e --arg revision "$revision" --arg build "$build" '
+        .version == 1 and .accepted == true and .revision == $revision
+        and .core_sha256 == $build and .compatibility_complete == true
+        and .scope == "full"' >/dev/null \
+        || die "unbound/incomplete configguard receipt"
+    [[ "$(sha256sum -- "$config" | awk '{print $1}')" == "$revision" \
+       && "$(sha256sum -- "$core" | awk '{print $1}')" == "$build" ]] \
+        || die "config/Core changed during configguard"
+}
+
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
 }
 
 main() {
+    native_runtime_split_is_ready || { printf 'Offline /run/5gpn private-state migration required; refusing split lock domains.\n' >&2; return 1; }
     [[ "$#" == 1 ]] || die "usage: configure-runtime-gate.sh wait|validate-ui|assert-clear"
     case "$1" in
         wait)

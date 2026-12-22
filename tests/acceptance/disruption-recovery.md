@@ -72,7 +72,7 @@ failure and interaction behavior belongs to the immutable zashboard runbook.
 - [ ] On a disposable host, interrupt a confirmed configure transaction after
   persistent intent creation, after the DNS gateway rename, and after dns.env
   publication but before the profile switch. Reboot between interruption and
-  recovery so no `/run/5gpn` job record survives. Ordinary starts must refuse the
+  recovery so no `/run/5gpn-private` job record survives. Ordinary starts must refuse the
   retained intent. `5gpn configure` must finish the originally confirmed target,
   including profiles when the environment already matches, and leave the unit
   stopped. An explicit start succeeds only after the intent is durably cleared.
@@ -255,7 +255,49 @@ failure and interaction behavior belongs to the immutable zashboard runbook.
   Compatibility preflight reports it without stopping the service, changing
   accounts, altering permissions, or modifying the footprint.
 
-## 7. Final containment evidence
+## 7. Offline writer migration and saved/live boundaries
+
+These cases are prerequisites for a future disposable run, not a claim that
+this source-only companion has been deployed. See the detailed partial-state
+inventory in [the companion checkpoint](../../docs/5gpn-writer-installer-progress.md).
+
+- [ ] Establish external exclusion of **all** writers, including root operator
+  commands and service reactivation. Unit/process observations alone do not
+  establish that exclusion. Preserve the exact config digest and existing
+  private/shared lock inode identities; the source-only migration is never
+  automatically installed or invoked by the installer.
+- [ ] A default plan changes no bytes, owners, modes, or pathnames. Wrong CAS,
+  held locks, retained gate/stage/socket state, unknown entries, unsafe metadata,
+  lock replacement, and newly appearing/disappearing shared locks refuse
+  publication. Never delete a lock to bypass a refusal.
+- [ ] An explicitly authorized offline apply retains private lock inodes while
+  renaming the old root, secures config/shared-lock metadata, preserves exact
+  config bytes, and creates a distinct socket-free public directory. Its result
+  is `migrated_offline_not_activated`, not deployment or service activation.
+- [ ] Inject failure after rename, config metadata, shared-lock metadata, and
+  public-directory creation. Preserve all evidence and keep the external writer
+  fence. Progress labels are hints, not a durability journal: inspect both names,
+  exact digests, directory/lock identities, ACLs, owners/modes, and actual inode
+  placement before preparing a separately reviewed reconciliation plan. Do not
+  blindly rerun, recreate locks, adopt an unknown directory, roll back, or start
+  services. Re-entry into relocated/private-present state must refuse.
+- [ ] Record the reboot limitation: `/run` evidence is ephemeral, persistent
+  config/lock metadata is not. A reboot or a successful fixture does not prove
+  crash durability, complete writer exclusion, or historical backup migration.
+- [ ] Managed same-name update and fallback selection use only fixed non-root
+  clients and their exact 64hex node/32hex fallback revisions. Fallback save
+  projection must match the prefix of its full 64hex saved revision; shared
+  disk confirmation compares the full digest. A nonzero result, uncertain save,
+  or newer disk revision triggers no automatic replay/reload/restart/rollback.
+  Only after full disk-revision confirmation may the companion send one fixed
+  authenticated `POST /5gpn/runtime/apply` with only `expected_revision`. Require
+  HTTP 200 and bound `runtime_revision`/`disk_revision` with `save: "not_attempted"`
+  and `runtime: "applied"`. Inject timeout, partial/malformed/unbound responses,
+  and `apply_unknown`; each must fail without replay or claimed live equality.
+  A bound `not_applied` failure preserves the save and remains an error. Remote
+  bodies and the descriptor-backed bearer must not appear in diagnostics.
+
+## 8. Final containment evidence
 
 - [ ] Host firewall, nftables, routing, TUN/TProxy, WireGuard, and unrelated
   service state match the initial snapshot after every isolated fixture except

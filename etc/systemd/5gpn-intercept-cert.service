@@ -1,4 +1,4 @@
-# 5gpn-unit-id: 5gpn-intercept-cert.service:v2
+# 5gpn-unit-id: 5gpn-intercept-cert.service:v3
 [Unit]
 Description=Publish the fenced 5gpn interception certificate result
 After=local-fs.target
@@ -15,7 +15,7 @@ User=root
 Group=root
 SupplementaryGroups=fivegpn
 UMask=0077
-RuntimeDirectory=5gpn
+RuntimeDirectory=5gpn-private
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
@@ -33,5 +33,5 @@ RestrictSUIDSGID=yes
 ProtectProc=invisible
 ProcSubset=pid
 RestrictAddressFamilies=AF_UNIX
-ReadWritePaths=/etc/5gpn/intercept /run/5gpn
+ReadWritePaths=/etc/5gpn/intercept /run/5gpn-private
 ReadOnlyPaths=/etc/5gpn/intercept-ca /etc/5gpn/mihomo/5gpn /opt/5gpn/scripts/intercept-cert-renew.sh

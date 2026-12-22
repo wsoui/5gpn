@@ -48,8 +48,8 @@ BASE_DIR="/opt/5gpn"                 # installed runtime root
 # Release packaging replaces these development sentinels with the SHA-256 pair
 # for release/pins.env + release/pins.sh and the separate quick-install.sh
 # digest. They are derived generation bindings, not component authorities.
-RELEASE_PINS_BINDING="development"
-RELEASE_QUICK_BINDING="development"
+RELEASE_PINS_BINDING="c55b44332cada5fbf0b87e8289823933ab089414c650093f3b3bbc512f6ed79c:6a91030abacfc5833ffbe51cbd9f8d29fd7fa2b334d467439ff0e0313905996f"
+RELEASE_QUICK_BINDING="2babedd89483df4bdd5e260f32697e298f8560ae2a11213b67d613c4148467ec"
 RELEASE_PINS_BUNDLE_DIR="${SCRIPT_DIR}/release"
 RELEASE_PINS_ENV="${RELEASE_PINS_BUNDLE_DIR}/pins.env"
 RELEASE_PINS_LIBRARY="${RELEASE_PINS_BUNDLE_DIR}/pins.sh"
@@ -348,12 +348,12 @@ CERT_DNS_WAIT_INTERVAL=10
 # first and sleeps only after a failed check. Lower it if the zone's
 # authoritative servers converge quickly; too low fails validation outright.
 CERT_DNS_PROPAGATION_SECONDS=30
-INSTALL_LOCK_FILE="/run/5gpn/install.lock"
-CERT_RENEW_LOCK_FILE="/run/5gpn/cert-renew.lock"
-CONFIGURE_RUNTIME_GATE_RECORD="/run/5gpn/configure-runtime-gate"
-CONFIGURE_RUNTIME_GATE_JOB="/run/5gpn/configure-runtime-gate.job"
-CONFIGURE_RUNTIME_GATE_ACK="/run/5gpn/configure-runtime-gate.ack"
-CONFIGURE_RUNTIME_GATE_RELEASE="/run/5gpn/configure-runtime-gate.release"
+INSTALL_LOCK_FILE="/run/5gpn-private/install.lock"
+CERT_RENEW_LOCK_FILE="/run/5gpn-private/cert-renew.lock"
+CONFIGURE_RUNTIME_GATE_RECORD="/run/5gpn-private/configure-runtime-gate"
+CONFIGURE_RUNTIME_GATE_JOB="/run/5gpn-private/configure-runtime-gate.job"
+CONFIGURE_RUNTIME_GATE_ACK="/run/5gpn-private/configure-runtime-gate.ack"
+CONFIGURE_RUNTIME_GATE_RELEASE="/run/5gpn-private/configure-runtime-gate.release"
 CONFIGURE_RUNTIME_GATE_UNIT="5gpn-mihomo.service"
 CONFIGURE_RUNTIME_GATE_QUIESCE_TIMEOUT=120
 CONFIGURE_PERSISTENT_TRANSACTION=0
@@ -431,7 +431,7 @@ TEMP_OWNERSHIP_VALUE="5gpn-temp"
 # upstream binary here does not degrade the install -- it
 # leaves the gateway with no resolver, no capture and no control API at all. The
 # staging probe checks the version token exactly rather than accepting a prefix.
-# Every `mihomo -t` in this script must run with the same SAFE_PATHS the unit
+# Historical root semantic checks are removed. The runtime uses the SAFE_PATHS the unit
 # grants, because the seed names paths outside its own home directory -- the
 # certificates it serves and the UI bundle it publishes. Without this the core
 # refuses the config it will happily run once systemd starts it, so a fresh
@@ -472,7 +472,7 @@ TEMP_GUM_BIN=""
 # the outside -- one column-zero, double-quoted, uninterpolated assignment,
 # read by awk and sed without ever sourcing the downloaded script. Reformatting
 # this line breaks bundle validation even if the shell semantics are identical.
-RELEASE_TAG="latest"
+RELEASE_TAG="0.0.86"
 RELEASE_CHANNEL="stable"
 RELEASE_CHANNEL_EXPLICIT=0
 STABLE_RELEASE_API="https://api.github.com/repos/moooyo/5gpn/releases/latest"
@@ -1853,7 +1853,7 @@ CERT_ROLE_HELPERS_LOADED=0
 
 load_cert_role_helpers() {
     local helper path before after hash_fd source_fd hash_metadata source_metadata fd_digest
-    local -a helpers=(publication-fs.sh cert-role-ctl.sh)
+    local -a helpers=(publication-fs.sh cert-role-ctl.sh writer-boundary.sh)
     if [[ "$CERT_ROLE_HELPERS_LOADED" != 1 ]]; then
         for helper in "${helpers[@]}"; do
             path="${SCRIPT_DIR}/scripts/${helper}"
@@ -4371,32 +4371,22 @@ stage_artifacts() {
         local seed="$ARTIFACT_STAGE/mihomo-seed.yaml" line listeners
         listeners="$(render_mihomo_listeners "$MIHOMO_LISTEN_IPS" "$CONSOLE_DOMAIN")"
         install -d -m 0700 "$ARTIFACT_STAGE/mihomo-home"
-        # Validating with `mihomo -t` against this exact binary is the test, not
-        # a version comparison: the seed names paths outside its own home -- the
-        # certificates it serves and the UI bundle at external-ui -- and a core
-        # that will not accept them rejects the config outright, which would
-        # leave the gateway unable to start. SAFE_PATHS is the unit's, because
-        # the question is whether the core accepts this config as the service
-        # will run it, not as a bare -t would see it.
-        #
-        # Placeholder secret: this candidate is fed to `mihomo -t` and
-        # discarded. Nothing in it reaches the live config, which
-        # render_mihomo_config writes later once the accounts are real.
+        # Candidate bytes and exact pinned build digest go to the independent
+        # validator. No candidate parser runs as root, even for a fresh seed.
+        # Placeholder secret is discarded, never adopted as the live secret.
         SEED_CONSOLE_DOMAIN="$CONSOLE_DOMAIN"
         SEED_CONTROLLER_SECRET="preflight-only-secret"
         render_mihomo_seed "${SCRIPT_DIR}/etc/mihomo/config.yaml.tmpl" \
             probe "$listeners" > "$seed" || return 1
-        if ! SAFE_PATHS="$MIHOMO_SAFE_PATHS" \
-             "$ARTIFACT_STAGE/mihomo" -t -f "$seed" -d "$ARTIFACT_STAGE/mihomo-home"; then
+        if ! validate_mihomo_candidate "$seed" "$ARTIFACT_STAGE/mihomo"; then
             err "Staged mihomo does not accept the seed this release publishes."
             err "The core and the seed ship together, so this is a packaging fault rather than a host one. Live deployment was not touched."
             return 1
         fi
         controller_inspection_target="$seed"
-        ok "Staged mihomo accepts the seed; writing it."
+        ok "Independent validator accepted the staged seed (not published)."
     else
-        SAFE_PATHS="$MIHOMO_SAFE_PATHS" \
-            "$ARTIFACT_STAGE/mihomo" -t -f "$MIHOMO_DIR/config.yaml" -d "$MIHOMO_DIR" \
+        validate_mihomo_candidate "$MIHOMO_DIR/config.yaml" "$ARTIFACT_STAGE/mihomo" \
             || { err "Existing operator-owned mihomo config is invalid; live deployment was not touched."; return 1; }
         controller_inspection_target="$MIHOMO_DIR/config.yaml"
     fi
@@ -4430,7 +4420,23 @@ cleanup_artifact_stage() {
     ARTIFACT_STAGE=""
 }
 
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
+}
+
 ensure_private_lock_dir() {
+    native_runtime_split_is_ready || { printf 'Offline /run/5gpn private-state migration required; refusing split lock domains.\n' >&2; return 1; }
     local lock_dir root_gid; lock_dir="$(dirname -- "$INSTALL_LOCK_FILE")"
     if [[ ! -e "$lock_dir" && ! -L "$lock_dir" ]]; then
         install -d -o root -g root -m 0700 "$lock_dir" \
@@ -5104,8 +5110,27 @@ install_mihomo() {
 # render_mihomo_config renders /etc/5gpn/mihomo/config.yaml from the committed
 # template (etc/mihomo/config.yaml.tmpl), substituting the box-specific
 # sentinels, then validates the
-# rendered file with `mihomo -t` (fatal on failure — a bad config must never
+# rendered file through the independent validator (fatal on failure — a bad config must never
 # be left live). This is the SINGLE writer for the mihomo data-plane config.
+
+# Root shell hashes/copies bytes; independent worker owns semantic validation.
+# Loading reuses the existing trusted script admission, not a new executor.
+validate_mihomo_candidate() {
+    load_cert_role_helpers || return 1
+    fivegpn_config_check "$@"
+}
+managed_nodes_client() {
+    load_cert_role_helpers || return 1
+    fivegpn_nodes_client "$@"
+}
+managed_fallback_get() {
+    load_cert_role_helpers || return 1
+    fivegpn_fallback_get
+}
+managed_fallback_set() {
+    load_cert_role_helpers || return 1
+    fivegpn_fallback_set "$@"
+}
 
 # Select the verified core used for structural config inspection. During an
 # install the staged artifact is authoritative before publication; installed
@@ -5172,6 +5197,15 @@ yaml_single_quoted_value() {
 # renders to a same-directory candidate, validates that candidate, backs up the
 # old file, fsyncs, and atomically renames it into place.
 render_mihomo_config() {
+    local rc=0
+    [[ "${INSTALL_LOCK_HELD:-0}" == 1 ]] || { err "Install lock required before config transaction lock."; return 1; }
+    acquire_configure_node_lock || return 1
+    render_mihomo_config_locked "$@" || rc=$?
+    release_configure_node_lock || rc=1
+    return "$rc"
+}
+
+render_mihomo_config_locked() {
     local mode="${1:-seed}" config="${MIHOMO_DIR}/config.yaml" secret="" template=""
     local inspection="" inspected_revision=""
     MIHOMO_CONFIG_COMMIT_STATE=not-committed
@@ -5187,12 +5221,12 @@ render_mihomo_config() {
         || { err "Refusing unsafe link, hardlink, or special entry below $MIHOMO_DIR"; return 1; }
 
     if [[ -f "$config" && "$mode" != "--reset" ]]; then
-        if ! SAFE_PATHS="$MIHOMO_SAFE_PATHS" "$MIHOMO_BIN" -t -f "$config" -d "$MIHOMO_DIR"; then
+        if ! validate_mihomo_candidate "$config" "$MIHOMO_BIN"; then
             err "Existing operator-owned mihomo config is invalid; it was NOT overwritten: $config"
             return 1
         fi
-        chown "root:$FIVEGPN_SERVICE_GROUP" "$config" 2>/dev/null || true
-        chmod 0640 "$config" 2>/dev/null || true
+        runtime_control_file_metadata_is_safe "$config" root "$FIVEGPN_SERVICE_GROUP" 640 \
+            || { err "Existing config metadata requires explicit quiesced migration; file preserved."; return 1; }
         inspection="$(mihomo_controller_inspection "$config")" \
             || { err "Existing mihomo controller configuration could not be inspected safely."; return 1; }
         ok "Existing operator-owned mihomo config validated and preserved: $config"
@@ -5240,7 +5274,7 @@ render_mihomo_config() {
         && chmod 0640 "$candidate" \
         || { rm -f -- "$candidate"; err "Could not secure the rendered mihomo config candidate."; return 1; }
 
-    if ! SAFE_PATHS="$MIHOMO_SAFE_PATHS" "$MIHOMO_BIN" -t -f "$candidate" -d "$MIHOMO_DIR"; then
+    if ! validate_mihomo_candidate "$candidate" "$MIHOMO_BIN"; then
         rm -f -- "$candidate"
         err "mihomo candidate validation failed; live config was not changed."
         return 1
@@ -5311,7 +5345,7 @@ mihomo_controller_curl_with_inspection() {
     cert_file="$(mihomo_controller_inspection_field "$inspection" certificate)" || return 1
     [[ -r "$cert_file" ]] \
         || { warn "mihomo controller trust certificate is unreadable: $cert_file"; return 1; }
-    curl --cacert "$cert_file" \
+    curl --disable --cacert "$cert_file" \
         --connect-to "${server_name}:${port}:${host}:${port}" \
         "$@" --noproxy '*' "https://${server_name}:${port}${path}"
 }
@@ -5353,13 +5387,16 @@ fivegpn_interception_snapshot() {
         --fail --silent --show-error --max-time 3 2>/dev/null
 }
 
-# Static nodes remain fields in the operator-owned mihomo YAML. The core's
-# one-shot helper performs structured parsing and the atomic file transaction;
-# this shell surface only gathers input and asks the already-running controller
-# to hot-apply the resulting complete file.
+# Static nodes remain in the operator-owned YAML. The fixed non-root CLI uses
+# broker transactions. Runtime apply uses the fixed revision-fenced endpoint;
+# never infer success merely from live node names.
 fivegpn_nodes_snapshot() {
-    SAFE_PATHS="$MIHOMO_SAFE_PATHS" "$MIHOMO_BIN" 5gpn-nodes list \
-        --config "${MIHOMO_DIR}/config.yaml"
+    managed_nodes_client list
+}
+
+fivegpn_fallback_snapshot() {
+    load_cert_role_helpers || return 1
+    fivegpn_fallback_get
 }
 
 fivegpn_reload_operator_config() {
@@ -5399,15 +5436,68 @@ fivegpn_verify_live_node_change() {
     esac
 }
 
+# Exactly one bounded authenticated send. HTTP/transport/receipt uncertainty is
+# never replayed. Suppress tracing before the existing helper obtains a secret;
+# discard remote diagnostics rather than printing untrusted response bodies.
+fivegpn_apply_saved_runtime() {
+    (
+        set +x
+        local revision="$1" response status receipt
+        [[ "$revision" =~ ^[0-9a-f]{64}$ ]] || return 1
+        if ! response="$(
+            set +x
+            printf '{"expected_revision":"%s"}' "$revision" |
+                mihomo_authenticated_controller_curl "/5gpn/runtime/apply" \
+                    --silent --max-time 120 --connect-timeout 5 --retry 0 \
+                    --max-filesize 4096 --request POST \
+                    -H 'Content-Type: application/json' --data-binary @- \
+                    --write-out $'\n%{http_code}' 7>&- 8>&- 9>&- 2>/dev/null
+        )"; then
+            err "Saved config retained; runtime apply outcome unknown (transport). Reconcile before deliberate action; no automatic retry/restart/rollback."
+            return 1
+        fi
+        status="${response##*$'\n'}"
+        receipt="${response%$'\n'*}"
+        if [[ "$status" == 200 ]] && printf '%s' "$receipt" | jq -cse --arg revision "$revision" '
+            select(length == 1) | .[0] | select(type == "object") |
+            select((keys | sort) == ["disk_revision","runtime","runtime_revision","save"]) |
+            select(.save == "not_attempted" and .runtime == "applied" and
+                   .runtime_revision == $revision and .disk_revision == $revision)
+        ' >/dev/null 2>&1; then
+            return 0
+        fi
+        # Failure receipts deliberately have no runtime/disk equality assertion.
+        # Treat malformed or unbound responses as unknown, irrespective of HTTP code.
+        if [[ "$status" == 403 || "$status" == 503 ]] && printf '%s' "$receipt" | jq -cse --arg revision "$revision" '
+            select(length == 1) | .[0] | select(type == "object") |
+            select((keys | sort) == ["expected_revision","message","runtime","save"]) |
+            select(.save == "not_attempted" and .expected_revision == $revision and
+                   .runtime == "not_applied" and (.message | type == "string"))
+        ' >/dev/null 2>&1; then
+            err "Saved config retained; runtime not applied. Reconcile before deliberate action; no automatic retry/restart/rollback."
+        else
+            err "Saved config retained; runtime apply outcome unknown (unconfirmed receipt). Reconcile before deliberate action; no automatic retry/restart/rollback."
+        fi
+        return 1
+    )
+}
+
 fivegpn_apply_node_change() {
-    local result="$1" action="$2"
-    if fivegpn_reload_operator_config \
-       && fivegpn_verify_live_node_change "$result" "$action"; then
-        return 0
-    fi
-    warn "mihomo 热应用或运行态核对失败；将重启完整服务以应用已验证的磁盘配置。"
-    restart_services || return 1
-    fivegpn_verify_live_node_change "$result" "$action"
+    local result="$1" action="$2" current
+    load_cert_role_helpers || return 1
+    case "$action" in
+        fallback) fivegpn_fallback_receipt_is_saved "$result" ;;
+        import|update|delete) fivegpn_node_receipt_is_saved "$result" ;;
+        *) return 1 ;;
+    esac || { fivegpn_node_save_unconfirmed "$result"; return 1; }
+    current="$(fivegpn_nodes_snapshot)" || { fivegpn_node_save_unconfirmed; return 1; }
+    [[ "$(printf '%s' "$current" | jq -r '.revision')" \
+       == "$(printf '%s' "$result" | jq -r '.saved_revision')" ]] || {
+        fivegpn_node_save_unconfirmed; return 1;
+    }
+    # Core fences the fixed config before/after apply. The receipt attests this
+    # operation, not perpetual equality with future disk/runtime generations.
+    fivegpn_apply_saved_runtime "$(printf '%s' "$result" | jq -r '.saved_revision')"
 }
 
 install_mihomo_runtime_assets() {
@@ -5496,6 +5586,7 @@ install_files() {
     local f script_name u
     local -a installed_scripts=(
         publication-fs.sh
+        writer-boundary.sh
         cert-role-ctl.sh
         cert-renew.sh
         configure-runtime-gate.sh
@@ -6008,9 +6099,8 @@ manage_add_nodes() {
         'Clash proxies: YAML, ss:// / vmess:// / vless:// / trojan:// / hy2:// ...' || true)"
     [[ -n "${content//[[:space:]]/}" ]] || { warn "未输入节点,未做任何修改。"; return 0; }
 
-    if ! preview="$(printf '%s' "$content" | SAFE_PATHS="$MIHOMO_SAFE_PATHS" \
-        "$MIHOMO_BIN" 5gpn-nodes import \
-        --dry-run --config "${MIHOMO_DIR}/config.yaml" --revision "$revision")"; then
+    if ! preview="$(printf '%s' "$content" | managed_nodes_client import \
+        --dry-run --revision "$revision")"; then
         err "节点解析或配置校验失败；当前配置未改变。"
         return 1
     fi
@@ -6022,19 +6112,18 @@ manage_add_nodes() {
     } | card
     ask_yesno "确认写入以上静态节点?" || { warn "已取消,当前配置未改变。"; return 0; }
 
-    if ! result="$(printf '%s' "$content" | SAFE_PATHS="$MIHOMO_SAFE_PATHS" \
-        "$MIHOMO_BIN" 5gpn-nodes import \
-        --config "${MIHOMO_DIR}/config.yaml" --revision "$revision")"; then
-        err "节点解析或配置校验失败；当前配置未改变。"
+    if ! result="$(printf '%s' "$content" | managed_nodes_client import \
+        --revision "$revision")"; then
+        fivegpn_node_save_unconfirmed "$result"
         return 1
     fi
     fivegpn_apply_node_change "$result" import || {
-        err "节点已安全写入磁盘,但运行态未核对成功；请检查 ${MIHOMO_DIR}/config.yaml 及其 .5gpn-nodes.bak。"
+        err "写入或运行态未确认；保留原始回执并核对当前 broker revision,不要自动重试。"
         return 1
     }
 
     added="$(printf '%s' "$result" | jq -r '.added | map(@json) | join(", ")')"
-    ok "节点已写入 operator-owned config.yaml、加入 Proxies 并热应用: ${added}"
+    ok "节点已写入 operator-owned config.yaml、加入 Proxies: ${added}"
 }
 
 manage_delete_node() {
@@ -6071,16 +6160,54 @@ manage_delete_node() {
     fi
     ask_yesno "确认从 config.yaml 和 Proxies 删除节点 ${display}?" || return 0
 
-    if ! result="$(SAFE_PATHS="$MIHOMO_SAFE_PATHS" "$MIHOMO_BIN" 5gpn-nodes delete \
-        --config "${MIHOMO_DIR}/config.yaml" --revision "$revision" --name "$name")"; then
-        err "节点仍被其他组、规则或 dialer 引用,或配置已改变；未删除。"
+    if ! result="$(managed_nodes_client delete \
+        --revision "$revision" --name "$name")"; then
+        fivegpn_node_save_unconfirmed "$result"
         return 1
     fi
     fivegpn_apply_node_change "$result" delete || {
-        err "删除已安全写入磁盘,但运行态未核对成功；请检查 ${MIHOMO_DIR}/config.yaml 及其 .5gpn-nodes.bak。"
+        err "删除或运行态未确认；保留原始回执并核对当前 broker revision,不要自动重试。"
         return 1
     }
-    ok "节点已从 config.yaml 和 Proxies 删除并热应用: ${display}"
+    ok "节点已从 config.yaml 和 Proxies 删除；运行态应用回执已确认: ${display}"
+}
+
+manage_update_node() {
+    local before revision choice index name content result
+    local -a names=() options=()
+    command -v jq >/dev/null 2>&1 || { err "jq is required for node management."; return 1; }
+    before="$(fivegpn_nodes_snapshot)" || return 1
+    revision="$(printf '%s' "$before" | jq -r '.revision // empty')"
+    [[ "$revision" =~ ^[0-9a-f]{64}$ ]] || { err "Could not read the current mihomo configuration revision."; return 1; }
+    mapfile -t names < <(printf '%s' "$before" | jq -r '.nodes[].name')
+    ((${#names[@]})) || { warn "当前没有可更新的静态节点。"; return 0; }
+    for index in "${!names[@]}"; do options+=("$((index + 1)). ${names[$index]}"); done
+    choice="$(ask_choice '选择要更新的静态节点' "${options[@]}" '取消 Cancel' || true)"
+    [[ -n "$choice" && "$choice" != '取消 Cancel' ]] || return 0
+    index="${choice%%.*}"
+    [[ "$index" =~ ^[0-9]+$ && "$index" -ge 1 && "$index" -le "${#names[@]}" ]] || return 1
+    name="${names[$((index - 1))]}"
+    content="$(ask_multiline '粘贴完整节点 YAML（名称必须保持不变）' 'One complete node mapping' || true)"
+    [[ -n "${content//[[:space:]]/}" ]] || { warn "未输入节点,未做任何修改。"; return 0; }
+    if ! result="$(printf '%s' "$content" | managed_nodes_client update --revision "$revision" --name "$name")"; then
+        fivegpn_node_save_unconfirmed "$result"; return 1
+    fi
+    fivegpn_apply_node_change "$result" update || return 1
+    ok "节点已更新；运行态应用回执已确认: ${name}"
+}
+
+manage_fallback_set() {
+    local before revision group result
+    command -v jq >/dev/null 2>&1 || { err "jq is required for fallback management."; return 1; }
+    before="$(managed_fallback_get)" || return 1
+    revision="$(printf '%s' "$before" | jq -r '.revision // empty')"
+    group="$(ask_multiline '输入真实叶代理名称（不接受组、DIRECT、REJECT、GLOBAL）' 'Leaf proxy name' || true)"
+    [[ "$revision" =~ ^[0-9a-f]{32}$ && -n "${group//[[:space:]]/}" ]] || { err "fallback revision or leaf name is invalid."; return 1; }
+    if ! result="$(managed_fallback_set "$revision" "$group")"; then
+        fivegpn_node_save_unconfirmed "$result"; return 1
+    fi
+    fivegpn_apply_node_change "$result" fallback || return 1
+    ok "fallback 已保存；运行态应用回执已确认"
 }
 
 # manage_screen runs one screen: render its facts, offer its actions, repeat
@@ -6116,8 +6243,12 @@ manage_action() {
             run_management_with_install_lock configure_installation ;;
         "新增节点 Add nodes")
             run_management_with_install_lock manage_add_nodes ;;
+        "更新节点 Update node")
+            run_management_with_install_lock manage_update_node ;;
         "删除节点 Delete node")
             run_management_with_install_lock manage_delete_node ;;
+        "设置 fallback Set fallback")
+            run_management_with_install_lock manage_fallback_set ;;
         "重新生成 iOS 描述文件 Regenerate iOS profile")
             run_management_with_install_and_cert_lock regen_ios ;;
         "设置 Cloudflare Token Set Cloudflare token")
@@ -6142,7 +6273,7 @@ MANAGE_SCREENS=(
     "服务|manage_screen_services|重启服务 Restart services|查看核心日志 Core logs"
     "证书|manage_screen_certificates|重新生成 iOS 描述文件 Regenerate iOS profile|设置 Cloudflare Token Set Cloudflare token"
     "网络|manage_screen_network|编辑安装配置 Configure installation"
-    "节点|manage_screen_nodes|新增节点 Add nodes|删除节点 Delete node"
+    "节点|manage_screen_nodes|新增节点 Add nodes|更新节点 Update node|删除节点 Delete node|设置 fallback Set fallback"
     # Grouped because each one is irreversible or drops live sessions, and a list
     # that mixed them with "show status" made the cursor pass over them on the
     # way to something harmless.
@@ -7548,7 +7679,7 @@ deploy_cert_roles() {
     load_cert_role_helpers || return 1
     CERT_ROLE_CTL_ALLOW_CREATE=1
     if [[ "$DNS_CERT_DIR" == /etc/5gpn/cert ]]; then
-        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn-private
         CERT_ROLE_CTL_LINEAGE_LIVE_ROOT="$LE_LIVE_ROOT"
         CERT_ROLE_CTL_LINEAGE_ARCHIVE_ROOT="$LE_ARCHIVE_ROOT"
     else
@@ -7884,6 +8015,7 @@ prepare_runtime_permissions() {
         ! -name 'config.yaml.bak.*' \
         ! -path "$node_lock" \
         ! -path "$node_backup" \
+        ! -name '.5gpn-writer-*' \
         -exec chown "$FIVEGPN_SERVICE_USER:$FIVEGPN_SERVICE_USER" {} + \
         -exec chmod 0660 {} + || return 1
     find "$MIHOMO_DIR" -mindepth 1 -maxdepth 1 -type f -name 'config.yaml.bak.*' \
@@ -7898,9 +8030,10 @@ prepare_runtime_permissions() {
         chown "root:$FIVEGPN_SERVICE_GROUP" "$node_backup" || return 1
         chmod 0640 "$node_backup" || return 1
     fi
-    if [[ -f "$node_lock" ]]; then
-        chown root:root "$node_lock" || return 1
-        chmod 0600 "$node_lock" || return 1
+    if [[ -e "$node_lock" || -L "$node_lock" ]]; then
+        configure_node_lock_path_is_safe || {
+            err "Legacy/unsafe node lock requires explicit quiesced migration; refusing live chown/replacement."; return 1;
+        }
     fi
 
     prepare_intercept_runtime_dirs || return 1
@@ -9261,7 +9394,7 @@ configure_validate_operator_config() {
         || { err "A current operator-owned mihomo config is required: $config"; return 1; }
     runtime_control_file_metadata_is_safe "$config" root "$FIVEGPN_SERVICE_GROUP" 640 \
         || { err "The operator-owned mihomo config has unsafe metadata: $config"; return 1; }
-    SAFE_PATHS="$MIHOMO_SAFE_PATHS" "$MIHOMO_BIN" -t -f "$config" -d "$MIHOMO_DIR" \
+    validate_mihomo_candidate "$config" "$MIHOMO_BIN" \
         || { err "The installed Core rejected the operator-owned mihomo config."; return 1; }
     inspection="$(mihomo_controller_inspection "$config")" \
         || { err "The installed Core could not inspect the current controller projection."; return 1; }
@@ -9308,13 +9441,13 @@ configure_node_lock_path_is_safe() {
     local lock="${MIHOMO_DIR}/config.yaml.5gpn-nodes.lock"
     [[ -f "$lock" && ! -L "$lock" \
        && "$(file_uid "$lock")" == 0 \
-       && "$(file_gid "$lock")" == 0 \
-       && "$(file_mode "$lock")" == 600 \
+       && "$(file_gid "$lock")" == "$(account_gid "$FIVEGPN_SERVICE_GROUP")" \
+       && "$(file_mode "$lock")" == 640 \
        && "$(file_nlink "$lock")" == 1 ]]
 }
 
 acquire_configure_node_lock() {
-    local lock="${MIHOMO_DIR}/config.yaml.5gpn-nodes.lock" created=0
+    local lock="${MIHOMO_DIR}/config.yaml.5gpn-nodes.lock"
     command -v flock >/dev/null 2>&1 || return 1
     shared_runtime_directory_metadata_is_safe \
         "$MIHOMO_DIR" "$FIVEGPN_SERVICE_GROUP" 3770 \
@@ -9324,19 +9457,8 @@ acquire_configure_node_lock() {
             || { err "The node/configure transaction lock is unsafe: $lock"; return 1; }
         exec 9<>"$lock" || return 1
     else
-        set -o noclobber
-        if exec 9>"$lock"; then
-            created=1
-        else
-            set +o noclobber
-            err "The node/configure transaction lock appeared concurrently."
-            return 1
-        fi
-        set +o noclobber
-        chown root:root "/proc/self/fd/9" \
-            && chmod 0600 "/proc/self/fd/9" \
-            && sync -f "/proc/self/fd/9" 2>/dev/null \
-            || { exec 9>&-; err "Could not secure the node/configure transaction lock."; return 1; }
+        err "Shared broker lock is missing; initialize it through the quiesced core migration, not a shell-created inode."
+        return 1
     fi
     configure_node_lock_path_is_safe \
         && [[ "$(stat -Lc '%d:%i' -- /proc/self/fd/9 2>/dev/null)" \
@@ -9350,8 +9472,6 @@ acquire_configure_node_lock() {
         || { flock -u 9 2>/dev/null || true; exec 9>&-; \
              err "The node/configure lock changed after acquisition."; return 1; }
     CONFIGURE_NODE_LOCK_HELD=1
-    [[ "$created" == 0 ]] || sync -f "$MIHOMO_DIR" 2>/dev/null \
-        || { err "Could not sync the new node/configure lock directory entry."; return 1; }
 }
 
 release_configure_node_lock() {

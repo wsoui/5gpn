@@ -29,8 +29,8 @@ DNS_ENV=/etc/5gpn/dns.env
 LE_LIVE_ROOT=/etc/letsencrypt/live
 IOSGEN=/opt/5gpn/scripts/gen-ios-profile.sh
 UI_DIR=/opt/5gpn/ui
-RENEW_LOCK_FILE=/run/5gpn/cert-renew.lock
-INSTALL_LOCK_FILE=/run/5gpn/install.lock
+RENEW_LOCK_FILE=/run/5gpn-private/cert-renew.lock
+INSTALL_LOCK_FILE=/run/5gpn-private/install.lock
 RUNTIME_GATE_HELPER=/opt/5gpn/scripts/configure-runtime-gate.sh
 CONFIG_ROOT_MARKER=.5gpn-owned
 CONFIG_ROOT_MARKER_VALUE=5gpn-config
@@ -127,7 +127,7 @@ load_cert_role_helpers() {
         CERT_ROLE_CTL_STAGE_PARENT="$(dirname -- "$CERT_ROOT")/.cert-role-staging"
     else
         CERT_ROLE_CTL_ALLOW_TEST_ROOT=0
-        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn-private
     fi
 }
 
@@ -193,7 +193,23 @@ normalized_cert_mode() {
     esac
 }
 
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
+}
+
 acquire_deploy_lock() {
+    native_runtime_split_is_ready || { printf 'Offline /run/5gpn private-state migration required; refusing split lock domains.\n' >&2; return 1; }
     local lock_dir root_group fd_identity file_identity
     [[ "$EUID" == 0 ]] || { err "Certificate deployment must run as root."; return 1; }
     # The installer and the scoped renewal helper already hold this lock while

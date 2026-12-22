@@ -16,7 +16,7 @@ CERT_REQUEST=/etc/5gpn/mihomo/5gpn/certificate-request
 CERT_STATE=/etc/5gpn/intercept/cert-state
 CA_MARKER=.5gpn-intercept-ca-owned
 CA_MARKER_VALUE=5gpn-intercept-ca-v1
-LOCK_FILE=/run/5gpn/cert-renew.lock
+LOCK_FILE=/run/5gpn-private/cert-renew.lock
 RUNTIME_GATE_HELPER=/opt/5gpn/scripts/configure-runtime-gate.sh
 RENEW_BEFORE=2592000
 MAX_REQUEST_BYTES=262144
@@ -632,7 +632,23 @@ readonly_leaf_ready() {
     return 4
 }
 
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
+}
+
 main() {
+    native_runtime_split_is_ready || { printf 'Offline /run/5gpn private-state migration required; refusing split lock domains.\n' >&2; return 1; }
     local root_gid readonly_rc=0 group group_gid_value attempt rc=0
     CERT_LOCK_HELD=0
     # The helper has no command surface. The request file is its only input.
@@ -656,15 +672,15 @@ main() {
         info "The interception certificate result is already current."
         return 0
     fi
-    if [[ ! -e /run/5gpn && ! -L /run/5gpn ]]; then
-        install -d -o root -g root -m 0700 /run/5gpn
+    if [[ ! -e /run/5gpn-private && ! -L /run/5gpn-private ]]; then
+        install -d -o root -g root -m 0700 /run/5gpn-private
     fi
     root_gid="$(group_gid root)" || { err "The root group is unavailable."; return 1; }
-    [[ -d /run/5gpn && ! -L /run/5gpn \
-       && "$(readlink -f -- /run/5gpn 2>/dev/null || true)" == /run/5gpn \
-       && "$(path_uid /run/5gpn)" == "$EUID" \
-       && "$(path_gid /run/5gpn)" == "$root_gid" \
-       && "$(path_mode /run/5gpn)" == 700 ]] \
+    [[ -d /run/5gpn-private && ! -L /run/5gpn-private \
+       && "$(readlink -f -- /run/5gpn-private 2>/dev/null || true)" == /run/5gpn-private \
+       && "$(path_uid /run/5gpn-private)" == "$EUID" \
+       && "$(path_gid /run/5gpn-private)" == "$root_gid" \
+       && "$(path_mode /run/5gpn-private)" == 700 ]] \
         || { err "The certificate lock directory is unsafe."; return 1; }
     if [[ -e "$LOCK_FILE" || -L "$LOCK_FILE" ]]; then
         lock_file_safe "$LOCK_FILE" \

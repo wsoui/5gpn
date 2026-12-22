@@ -364,7 +364,11 @@ load_profile_cert_role_helpers() {
         CERT_ROLE_CTL_STAGE_PARENT="$(dirname -- "$CERT_ROLE_CTL_ROOT")/.cert-role-staging"
     else
         CERT_ROLE_CTL_ALLOW_TEST_ROOT=0
-        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+        if [[ "$CERT_ROLE_CTL_CONTAINER_MODE" == 1 ]]; then
+            CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+        else
+            CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn-private
+        fi
     fi
 }
 

@@ -37,8 +37,8 @@ DNS_WAIT_TIMEOUT=600
 DNS_WAIT_INTERVAL=10
 RENEW_BEFORE_SECONDS=$((30 * 86400))
 MIHOMO_RESTORE_NEEDED=0
-RENEW_LOCK_FILE=/run/5gpn/cert-renew.lock
-INSTALL_LOCK_FILE=/run/5gpn/install.lock
+RENEW_LOCK_FILE=/run/5gpn-private/cert-renew.lock
+INSTALL_LOCK_FILE=/run/5gpn-private/install.lock
 RUNTIME_GATE_HELPER=/opt/5gpn/scripts/configure-runtime-gate.sh
 FIVEGPN_CERT_GROUP=fivegpn
 CONFIG_ROOT_MARKER=.5gpn-owned
@@ -169,7 +169,7 @@ load_cert_role_helpers() {
         CERT_ROLE_CTL_STAGE_PARENT="$(dirname -- "$CERT_ROOT")/.cert-role-staging"
     else
         CERT_ROLE_CTL_ALLOW_TEST_ROOT=0
-        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+        CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn-private
     fi
 }
 
@@ -614,7 +614,23 @@ lock_fd_targets_file() {
     [[ -n "$fd_identity" && "$fd_identity" == "$file_identity" ]]
 }
 
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
+}
+
 ensure_private_lock_dir() {
+    native_runtime_split_is_ready || { printf 'Offline /run/5gpn private-state migration required; refusing split lock domains.\n' >&2; return 1; }
     local lock_dir="$1"
     if [[ ! -e "$lock_dir" && ! -L "$lock_dir" ]]; then
         install -d -o root -g root -m 0700 "$lock_dir" || return 1

@@ -100,7 +100,7 @@ CERT_ROLE_CTL_ALLOW_CREATE=0
 CERT_ROLE_CTL_ALLOW_TEST_ROOT=0
 CERT_ROLE_CTL_CONTAINER_MODE=0
 CERT_ROLE_CTL_ADDITIONAL_GIDS=""
-CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn
+CERT_ROLE_CTL_STAGE_PARENT=/run/5gpn-private
 CERT_ROLE_CTL_LINEAGE_LIVE_ROOT=/etc/letsencrypt/live
 CERT_ROLE_CTL_LINEAGE_ARCHIVE_ROOT=/etc/letsencrypt/archive
 CERT_ROLE_CTL_COMMIT_STATE=uncommitted
@@ -1194,12 +1194,32 @@ cert_role_ctl_gc_role() {
     done
 }
 
+native_runtime_split_is_ready() {
+    # Old root:root0700 /run/5gpn must be relocated OFFLINE, never silently
+    # bypassed by creating independent lock inodes in the new private root.
+    [[ ! -e /run/5gpn && ! -L /run/5gpn ]] && return 0
+    [[ -d /run/5gpn && ! -L /run/5gpn \
+       && "$(readlink -f -- /run/5gpn)" == /run/5gpn \
+       && "$(stat -Lc '%u:%g:%a' -- /run/5gpn)" == "0:$(id -g fivegpn):750" ]] || return 1
+    local entry
+    for entry in /run/5gpn/* /run/5gpn/.[!.]* /run/5gpn/..?*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        [[ "$entry" == /run/5gpn/config-writer.sock && -S "$entry" && ! -L "$entry" \
+           && "$(stat -Lc '%u:%g:%a:%h' -- "$entry")" == "0:$(id -g fivegpn):660:1" ]] || return 1
+    done
+}
+
 cert_role_ctl_stage_parent_is_safe() {
     local expected_uid expected_gid
     expected_uid="$(cert_role_ctl_expected_uid)" || return 1
     expected_gid="$(cert_role_ctl_expected_root_gid)" || return 1
     if [[ "$CERT_ROLE_CTL_ROOT" == "$CERT_ROLE_CTL_PRODUCTION_ROOT" ]]; then
-        [[ "$CERT_ROLE_CTL_STAGE_PARENT" == /run/5gpn ]] || return 1
+        if [[ "$expected_uid" == 10001 && "$CERT_ROLE_CTL_CONTAINER_MODE" == 1 ]]; then
+            [[ "$CERT_ROLE_CTL_STAGE_PARENT" == /run/5gpn ]] || return 1
+        else
+            [[ "$expected_uid" == 0 && "$CERT_ROLE_CTL_STAGE_PARENT" == /run/5gpn-private ]] || return 1
+            native_runtime_split_is_ready || return 1
+        fi
     else
         [[ "$CERT_ROLE_CTL_ALLOW_TEST_ROOT" == 1 ]] || return 1
         case "$CERT_ROLE_CTL_STAGE_PARENT" in

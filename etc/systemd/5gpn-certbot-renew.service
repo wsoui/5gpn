@@ -1,4 +1,4 @@
-# 5gpn-unit-id: 5gpn-certbot-renew.service:v1
+# 5gpn-unit-id: 5gpn-certbot-renew.service:v2
 [Unit]
 Description=5gpn certbot renewal
 After=network-online.target
@@ -10,7 +10,7 @@ TimeoutStartSec=30min
 TimeoutStopSec=2min
 ExecStart=/opt/5gpn/scripts/cert-renew.sh --quiet
 UMask=0077
-RuntimeDirectory=5gpn
+RuntimeDirectory=5gpn-private
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
@@ -34,6 +34,6 @@ MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 SystemCallArchitectures=native
 ReadWritePaths=/etc/letsencrypt /var/lib/letsencrypt /var/log/letsencrypt
-ReadWritePaths=/etc/5gpn/cert -/opt/5gpn/ui /run/5gpn
+ReadWritePaths=/etc/5gpn/cert -/opt/5gpn/ui /run/5gpn-private
 ReadOnlyPaths=-/etc/5gpn/acme -/etc/5gpn/intercept-ca/root.crt
 InaccessiblePaths=-/etc/5gpn/intercept-ca/root.key -/etc/5gpn/intercept-ca/.root.key.new -/etc/5gpn/intercept -/etc/5gpn/mihomo -/var/lib/5gpn-intercept -/var/lib/5gpn

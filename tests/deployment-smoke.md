@@ -67,7 +67,7 @@ on the gateway.
   `configure-runtime-gate.sh`. It is the only `Exec*` command with a `+`
   prefix; the gate timeout exceeds its fixed maximum wait.
 - [ ] No retained `configure-runtime-gate{,.job,.ack,.release}` file is present
-  under `/run/5gpn` during this read-only steady-state smoke.
+  under `/run/5gpn-private` during this read-only steady-state smoke.
 
 ## 2. Identity, filesystem, and state
 
@@ -98,6 +98,29 @@ on the gateway.
   `root:root` mode `0751`, and the current public role files are readable by
   `fivegpn` without making their parent directories runtime-writable. The
   interception CA private key remains unreadable by `fivegpn`.
+- [ ] On native hosts, `/run/5gpn-private` is `root:root` mode `0700`;
+  installer/certificate locks and gate state are never in the public broker
+  directory. `/run/5gpn` is `root:fivegpn` mode `0750`, and its fixed
+  `config-writer.sock` is `root:fivegpn` mode `0660`. No legacy private state,
+  unknown entries, links, or nested mounts are present in the public directory.
+  The container-only UID/GID 10001 private-runtime exception is not evidence
+  that the native broker layout is valid.
+- [ ] The fixed config and shared `config.yaml.5gpn-nodes.lock` are non-linked
+  regular files with `root:fivegpn` mode `0640`; the config directory has its
+  required `root:fivegpn` mode `3770`. Observe metadata only: do not take a lock,
+  invoke the migration, or create a missing lock during this smoke.
+- [ ] Release evidence identifies a complete independent-checker verdict bound
+  to the exact candidate revision and Core hash, with `scope: "full"` and
+  `compatibility_complete: true`. Structural or absent evidence is a blocked
+  acceptance gate, not permission to run a root parser or change this gateway.
+- [ ] Any previously recorded node/fallback save is distinguished from runtime
+  application. Disk readback alone never satisfies live acceptance. The
+  recorded apply must have a successful HTTP 200 receipt from fixed authenticated
+  `POST /5gpn/runtime/apply`, with `save: "not_attempted"`, `runtime: "applied"`,
+  and both `runtime_revision` and `disk_revision` equal to the full confirmed
+  saved revision. That attests the apply operation, not perpetual equality. Do
+  not issue a POST during this read-only smoke or use a path-only `/configs`
+  write, restart, rollback, or replay to make it pass.
 
 ## 3. Managed units and process boundary
 
