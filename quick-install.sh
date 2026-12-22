@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 5gpn one-shot entrypoint.
-#   curl -fsSL https://raw.githubusercontent.com/moooyo/5gpn/main/quick-install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/wsoui/5gpn/main/quick-install.sh | sudo bash
 #
 # Resolve the selected official or beta release once, then obtain every
 # installer input from that exact tag. We never fall forward to a branch or
@@ -11,9 +11,9 @@ set -euo pipefail
 # inherited varredir_close shell option would otherwise defeat the lease.
 shopt -u varredir_close 2>/dev/null || true
 
-readonly RELEASE_REPO="https://github.com/moooyo/5gpn"
-readonly LATEST_RELEASE_API="https://api.github.com/repos/moooyo/5gpn/releases/latest"
-readonly RELEASES_API="https://api.github.com/repos/moooyo/5gpn/releases"
+readonly RELEASE_REPO="https://github.com/wsoui/5gpn"
+readonly LATEST_RELEASE_API="https://api.github.com/repos/wsoui/5gpn/releases/latest"
+readonly RELEASES_API="https://api.github.com/repos/wsoui/5gpn/releases"
 readonly SOURCE_MARKER=".5gpn-quick-install-owned"
 readonly SOURCE_MARKER_VALUE="5gpn-quick-install-v1"
 readonly SOURCE_LEASE=".5gpn-quick-install-lease"
