@@ -266,6 +266,8 @@ jobs:
             scripts/publication-fs.sh
             scripts/cert-role-ctl.sh
             scripts/cert-renew.sh
+            scripts/writer-boundary.sh
+            scripts/writer-boundary.sh
             scripts/configure-runtime-gate.sh
             scripts/gen-ios-profile.sh
             scripts/intercept-cert-renew.sh
